@@ -1431,6 +1431,7 @@ static struct websocket_context *websocket_search(int sock)
 int websocket_unregister(int sock)
 {
 	struct websocket_context *ctx;
+	int real_sock;
 
 	if (sock < 0) {
 		return -EINVAL;
@@ -1442,15 +1443,17 @@ int websocket_unregister(int sock)
 		return -ENOENT;
 	}
 
-	if (ctx->real_sock < 0) {
+	real_sock = ctx->real_sock;
+	if (real_sock < 0) {
 		return -EALREADY;
 	}
 
+	/* Closing the websocket releases the context, and websocket_register()
+	 * in another thread can take it again at once. Do not access ctx after
+	 * this point.
+	 */
 	(void)zsock_close(sock);
-	(void)zsock_close(ctx->real_sock);
-
-	ctx->real_sock = -1;
-	ctx->sock = -1;
+	(void)zsock_close(real_sock);
 
 	return 0;
 }
