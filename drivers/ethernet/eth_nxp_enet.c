@@ -453,8 +453,13 @@ static int eth_nxp_enet_tx(const struct device *dev, struct net_pkt *pkt)
 	frame_is_timestamped = frame_is_timestamped && data->ptp.ptp_running;
 #endif
 
+	/*
+	 * The reclaim callback releases the packet given as frame context. The driver
+	 * takes a reference only for a timestamped frame, so only that frame carries
+	 * the packet. The caller releases its own reference after this function.
+	 */
 	ret = ENET_SendFrame(data->base, &data->enet_handle, data->tx_frame_buf, total_len, RING_ID,
-			     frame_is_timestamped, pkt);
+			     frame_is_timestamped, frame_is_timestamped ? pkt : NULL);
 
 	if (ret != kStatus_Success) {
 		LOG_ERR("ENET_SendFrame error: %d", ret);
