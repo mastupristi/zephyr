@@ -501,6 +501,9 @@ static int accept_new_client(int server_fd)
 	int new_socket;
 	net_socklen_t addrlen;
 	struct net_sockaddr_storage sa;
+	struct zsock_timeval send_timeout = {
+		.tv_sec = CONFIG_HTTP_SERVER_CLIENT_INACTIVITY_TIMEOUT,
+	};
 
 	memset(&sa, 0, sizeof(sa));
 	addrlen = sizeof(sa);
@@ -517,6 +520,15 @@ static int accept_new_client(int server_fd)
 				     &(int){1}, sizeof(int)) < 0) {
 			LOG_DBG("[%d] failed to set TCP_NODELAY (%d)", new_socket, errno);
 		}
+	}
+
+	/* A client that stops reading must not keep the server thread in a
+	 * send for ever. The inactivity timer cannot stop such a send: it only
+	 * shuts down the receive side of the socket.
+	 */
+	if (zsock_setsockopt(new_socket, ZSOCK_SOL_SOCKET, ZSOCK_SO_SNDTIMEO, &send_timeout,
+			     sizeof(send_timeout)) < 0) {
+		LOG_DBG("[%d] failed to set SO_SNDTIMEO (%d)", new_socket, errno);
 	}
 
 	const char * const addrstr =
@@ -1979,13 +1991,23 @@ void http_server_get_content_type_from_extension(char *url, char *content_type,
 	}
 }
 
+/* With SO_SNDTIMEO on the client socket, a send that gets no room for that
+ * time fails with EAGAIN. To the request handlers -EAGAIN means "wait for more
+ * data", which would keep the client open after a part of a response went
+ * out. Report it as a timeout, so that the client is closed.
+ */
+static int send_error(int err)
+{
+	return (err == EAGAIN) ? -ETIMEDOUT : -err;
+}
+
 int http_server_sendall(struct http_client_ctx *client, const void *buf, size_t len)
 {
 	while (len) {
 		ssize_t out_len = zsock_send(client->fd, buf, len, 0);
 
 		if (out_len < 0) {
-			return -errno;
+			return send_error(errno);
 		}
 
 		buf = (const char *)buf + out_len;
@@ -2025,7 +2047,7 @@ int http_server_sendall_iov(struct http_client_ctx *client, struct net_iovec *io
 
 		if (out_len < 0) {
 			if (errno != EOPNOTSUPP && errno != ENOTSUP) {
-				return -errno;
+				return send_error(errno);
 			}
 
 			/* The socket does not support sendmsg(), send the remaining
