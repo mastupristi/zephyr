@@ -3145,6 +3145,16 @@ static void tcp_send_after_zero_window(struct tcp *conn)
 		return;
 	}
 
+#ifdef CONFIG_NET_TCP_FAST_RETRANSMIT
+	/* An ACK that changes the window is not a duplicate ACK (RFC 5681,
+	 * section 2), and the answers to the zero window probes were not
+	 * either: no data was in flight. Without this, a peer that does not
+	 * use SACK could get the first segment twice at once (fast
+	 * retransmit), when two probe answers were counted.
+	 */
+	conn->dup_ack_cnt = 0;
+#endif
+
 	/* On a send error the retransmission timer that this call starts
 	 * tries again.
 	 */
