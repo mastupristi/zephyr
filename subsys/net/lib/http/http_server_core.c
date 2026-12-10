@@ -1995,10 +1995,26 @@ void http_server_get_content_type_from_extension(char *url, char *content_type,
  * time fails with EAGAIN. To the request handlers -EAGAIN means "wait for more
  * data", which would keep the client open after a part of a response went
  * out. Report it as a timeout, so that the client is closed.
+ *
+ * Make that close abortive (SO_LINGER with a zero time): a graceful close
+ * keeps the TCP connection and its queued data for as long as the peer keeps
+ * its window at zero, and such connections would pile up.
  */
-static int send_error(int err)
+static int send_error(struct http_client_ctx *client, int err)
 {
-	return (err == EAGAIN) ? -ETIMEDOUT : -err;
+	static const struct net_linger abort_on_close = {
+		.l_onoff = 1,
+		.l_linger = 0,
+	};
+
+	if (err != EAGAIN) {
+		return -err;
+	}
+
+	(void)zsock_setsockopt(client->fd, ZSOCK_SOL_SOCKET, ZSOCK_SO_LINGER, &abort_on_close,
+			       sizeof(abort_on_close));
+
+	return -ETIMEDOUT;
 }
 
 int http_server_sendall(struct http_client_ctx *client, const void *buf, size_t len)
@@ -2007,7 +2023,7 @@ int http_server_sendall(struct http_client_ctx *client, const void *buf, size_t 
 		ssize_t out_len = zsock_send(client->fd, buf, len, 0);
 
 		if (out_len < 0) {
-			return send_error(errno);
+			return send_error(client, errno);
 		}
 
 		buf = (const char *)buf + out_len;
@@ -2047,7 +2063,7 @@ int http_server_sendall_iov(struct http_client_ctx *client, struct net_iovec *io
 
 		if (out_len < 0) {
 			if (errno != EOPNOTSUPP && errno != ENOTSUP) {
-				return send_error(errno);
+				return send_error(client, errno);
 			}
 
 			/* The socket does not support sendmsg(), send the remaining
