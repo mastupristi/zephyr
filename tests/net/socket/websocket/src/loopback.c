@@ -406,6 +406,41 @@ ZTEST(net_websocket_loopback, test_peer_fragmented_close_releases_context)
 	}
 }
 
+/* Send a CLOSE frame from the application, hang up, and check that the
+ * disconnect did not send a second one.
+ */
+static void app_close_round(void)
+{
+	int ws;
+	int ret;
+
+	ws = ws_connect(SRV_SILENT);
+	zassert_true(ws >= 0, "websocket_connect() failed (%d)", ws);
+
+	ret = websocket_send_msg(ws, NULL, 0, WEBSOCKET_OPCODE_CLOSE, true, true, SEND_TIMEOUT_MS);
+	zassert_equal(ret, 0, "CLOSE send failed (%d)", ret);
+
+	ret = websocket_disconnect(ws);
+	zassert_equal(ret, 0, "websocket_disconnect() failed (%d)", ret);
+
+	client_close();
+	srv_stop();
+
+	zassert_equal(srv_close_frames, 1, "client sent %d CLOSE frames, expected 1",
+		      srv_close_frames);
+}
+
+/* The peer_close_round() after each application close takes a context that
+ * sent a CLOSE frame before: its disconnect must still send one.
+ */
+ZTEST(net_websocket_loopback, test_app_close_sent_once)
+{
+	for (int i = 0; i < ROUNDS; i++) {
+		app_close_round();
+		peer_close_round(SRV_CLOSE);
+	}
+}
+
 /* A masked frame carrying SEND_CHUNK_LEN bytes: 2 byte header, 4 byte mask */
 #define SEND_FRAME_LEN (2 + 4 + SEND_CHUNK_LEN)
 
