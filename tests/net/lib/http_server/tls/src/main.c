@@ -7,6 +7,7 @@
 #include "server_internal.h"
 #include <zephyr/logging/log.h>
 #include <zephyr/net/http/service.h>
+#include <zephyr/net/net_context.h>
 #include <zephyr/net/net_core.h>
 #include <zephyr/net/net_ip.h>
 #include <zephyr/net/net_log.h>
@@ -123,6 +124,53 @@ struct http_resource_detail_static index_html_gz_resource_detail = {
 
 HTTP_RESOURCE_DEFINE(index_html_gz_resource, test_http_service, "/",
 		     &index_html_gz_resource_detail);
+
+/* Larger than the receive window of a client */
+static const uint8_t large_body[16384];
+
+struct http_resource_detail_static large_resource_detail = {
+	.common = {
+			.type = HTTP_RESOURCE_TYPE_STATIC,
+			.bitmask_of_supported_http_methods = BIT(HTTP_GET),
+		},
+	.static_data = large_body,
+	.static_data_len = sizeof(large_body),
+};
+
+HTTP_RESOURCE_DEFINE(large_resource, test_http_service, "/large", &large_resource_detail);
+
+/* Open a TLS connection to the server and complete the handshake */
+static int tls_client_connect(void)
+{
+	static const sec_tag_t sec_tag_list_verify_none[] = {
+		CA_CERTIFICATE_TAG,
+	};
+	struct net_sockaddr_in sa = {
+		.sin_family = NET_AF_INET,
+		.sin_port = net_htons(SERVER_PORT),
+	};
+	int fd;
+	int ret;
+
+	fd = zsock_socket(NET_AF_INET, NET_SOCK_STREAM, NET_IPPROTO_TLS_1_2);
+	zassert_not_equal(fd, -1, "failed to create client socket (%d)", errno);
+
+	ret = zsock_setsockopt(fd, ZSOCK_SOL_TLS, ZSOCK_TLS_SEC_TAG_LIST, sec_tag_list_verify_none,
+			       sizeof(sec_tag_list_verify_none));
+	zassert_not_equal(ret, -1, "failed to set TLS_SEC_TAG_LIST (%d)", errno);
+
+	ret = zsock_setsockopt(fd, ZSOCK_SOL_TLS, ZSOCK_TLS_HOSTNAME, "zephyr.local",
+			       sizeof("zephyr.local"));
+	zassert_not_equal(ret, -1, "failed to set TLS_HOSTNAME (%d)", errno);
+
+	ret = zsock_inet_pton(NET_AF_INET, MY_IPV4_ADDR, &sa.sin_addr.s_addr);
+	zassert_equal(ret, 1, "inet_pton() failed to convert %s", MY_IPV4_ADDR);
+
+	ret = zsock_connect(fd, (struct net_sockaddr *)&sa, sizeof(sa));
+	zassert_not_equal(ret, -1, "failed to connect (%d)", errno);
+
+	return fd;
+}
 
 static void https_get_index(void)
 {
@@ -259,6 +307,83 @@ ZTEST(framework_tests_tls, test_tls_silent_client)
 
 	ret = zsock_close(silent_fd);
 	zassert_not_equal(ret, -1, "close() failed on the silent fd (%d)", errno);
+
+	zassert_ok(http_server_stop(), "Failed to stop the server");
+}
+
+static void count_server_connection(struct net_context *ctx, void *user_data)
+{
+	int *count = user_data;
+
+	if ((net_context_get_type(ctx) == NET_SOCK_STREAM) &&
+	    (net_context_get_state(ctx) != NET_CONTEXT_LISTENING) &&
+	    (net_sin(&ctx->local)->sin_port == net_htons(SERVER_PORT))) {
+		(*count)++;
+	}
+}
+
+/* Server side TCP connections, the listener excluded */
+static int server_connections(void)
+{
+	int count = 0;
+
+	net_context_foreach(count_server_connection, &count);
+
+	return count;
+}
+
+/* A client asks for a response larger than its receive window and then does
+ * not read. The server send to it must time out, so that the server resets
+ * the connection and accepts the next client.
+ */
+ZTEST(framework_tests_tls, test_tls_client_not_reading)
+{
+	static const char request_large[] = "GET /large HTTP/1.1\r\n"
+					    "Host: 127.0.0.1:8080\r\n"
+					    "\r\n";
+	static const char request_root[] = "GET / HTTP/1.1\r\n"
+					   "Host: 127.0.0.1:8080\r\n"
+					   "\r\n";
+	static const char response_start[] = "HTTP/1.1 200";
+	struct zsock_timeval tv = {
+		.tv_sec = 2,
+	};
+	char buf[sizeof(response_start) - 1];
+	int stalled_fd;
+	int second_fd;
+	int ret;
+
+	zassert_ok(http_server_start(), "Failed to start the server");
+
+	stalled_fd = tls_client_connect();
+	ret = zsock_send(stalled_fd, request_large, sizeof(request_large) - 1, 0);
+	zassert_equal(ret, sizeof(request_large) - 1, "send() failed (%d)", errno);
+
+	/* stalled_fd does not read: its receive window fills, and the server
+	 * waits in its send until the send timeout.
+	 */
+	k_sleep(K_SECONDS(CONFIG_HTTP_SERVER_CLIENT_INACTIVITY_TIMEOUT + 1));
+
+	/* A graceful close would keep the connection while data is queued */
+	zassert_equal(server_connections(), 0, "the stalled connection is still open");
+
+	second_fd = tls_client_connect();
+	ret = zsock_setsockopt(second_fd, ZSOCK_SOL_SOCKET, ZSOCK_SO_RCVTIMEO, &tv, sizeof(tv));
+	zassert_ok(ret, "failed to set the timeout (%d)", errno);
+
+	ret = zsock_send(second_fd, request_root, sizeof(request_root) - 1, 0);
+	zassert_equal(ret, sizeof(request_root) - 1, "send() failed (%d)", errno);
+
+	ret = zsock_recv(second_fd, buf, sizeof(buf), ZSOCK_MSG_WAITALL);
+	zassert_equal(ret, sizeof(buf), "no answer to the second client (%d, errno %d)", ret,
+		      errno);
+	zassert_mem_equal(buf, response_start, sizeof(buf), "unexpected response");
+
+	ret = zsock_close(second_fd);
+	zassert_not_equal(ret, -1, "close() failed on the second fd (%d)", errno);
+
+	ret = zsock_close(stalled_fd);
+	zassert_not_equal(ret, -1, "close() failed on the stalled fd (%d)", errno);
 
 	zassert_ok(http_server_stop(), "Failed to stop the server");
 }
