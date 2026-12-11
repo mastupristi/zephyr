@@ -94,6 +94,11 @@ config ETH_NXP_ENET_RX_SHIFT16
 	  on a 4-byte boundary, so the CPU copies and reads them with word
 	  accesses.
 
+	  The two bytes take room in the first receive buffer of each frame:
+	  with a small NET_BUF_DATA_SIZE, some frames take one more buffer.
+	  The option is off by default, so the receive path of existing
+	  applications does not change.
+
 config ETH_NXP_ENET_RX_BUFFERS
 	int "Number of RX buffers for ethernet driver"
 	default 16 if ETH_NXP_ENET_RX_RECV_ZERO_COPY
