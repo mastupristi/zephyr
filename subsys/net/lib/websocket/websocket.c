@@ -332,7 +332,6 @@ int websocket_connect(int sock, struct websocket_request *wreq,
 	ctx->http_cb = wreq->http_cb;
 	ctx->is_client = 1;
 	ctx->tx_broken = 0;
-	ctx->close_sent = 0;
 
 	psa_status = psa_hash_compute(PSA_ALG_SHA_1, (const uint8_t *)&rnd_value, sizeof(rnd_value),
 				      sec_accept_key, sizeof(sec_accept_key), &hash_length);
@@ -490,13 +489,6 @@ static int websocket_internal_disconnect(struct websocket_context *ctx)
 
 	if (ctx->tx_broken) {
 		/* A CLOSE frame would land inside the torn frame */
-		ret = 0;
-	} else if (ctx->close_sent) {
-		/* The application closed the connection with its own CLOSE
-		 * frame. A second one is not necessary (RFC 6455, 5.5.1), and
-		 * with no time limit it could wait forever for a peer that
-		 * keeps its receive window at zero.
-		 */
 		ret = 0;
 	} else {
 		ret = websocket_send_msg(ctx->sock, NULL, 0, WEBSOCKET_OPCODE_CLOSE,
@@ -920,14 +912,6 @@ int websocket_send_msg(int ws_sock, const uint8_t *payload, size_t payload_len,
 	if (ret < 0) {
 		NET_DBG("Cannot send ws msg (%d)", -errno);
 		goto quit;
-	}
-
-	if (opcode == WEBSOCKET_OPCODE_CLOSE) {
-		/* The whole frame went out. Check here: the value returned
-		 * below does not count the header, so it is 0 for a CLOSE
-		 * frame with no payload.
-		 */
-		ctx->close_sent = 1;
 	}
 
 quit:
@@ -1393,7 +1377,6 @@ int websocket_register(int sock, uint8_t *recv_buf, size_t recv_buf_len)
 	ctx->recv_buf.size = recv_buf_len;
 	ctx->is_client = 0;
 	ctx->tx_broken = 0;
-	ctx->close_sent = 0;
 
 	fd = zvfs_reserve_fd();
 	if (fd < 0) {
@@ -1448,7 +1431,6 @@ static struct websocket_context *websocket_search(int sock)
 int websocket_unregister(int sock)
 {
 	struct websocket_context *ctx;
-	int real_sock;
 
 	if (sock < 0) {
 		return -EINVAL;
@@ -1460,17 +1442,15 @@ int websocket_unregister(int sock)
 		return -ENOENT;
 	}
 
-	real_sock = ctx->real_sock;
-	if (real_sock < 0) {
+	if (ctx->real_sock < 0) {
 		return -EALREADY;
 	}
 
-	/* Closing the websocket releases the context, and websocket_register()
-	 * in another thread can take it again at once. Do not access ctx after
-	 * this point.
-	 */
 	(void)zsock_close(sock);
-	(void)zsock_close(real_sock);
+	(void)zsock_close(ctx->real_sock);
+
+	ctx->real_sock = -1;
+	ctx->sock = -1;
 
 	return 0;
 }

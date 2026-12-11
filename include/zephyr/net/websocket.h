@@ -182,8 +182,7 @@ int websocket_recv_msg(int ws_sock, uint8_t *buf, size_t buf_len,
  * @brief Close websocket.
  *
  * @details One must call websocket_connect() after this call to re-establish
- * the connection. If the application already sent a CLOSE frame with
- * websocket_send_msg(), no second CLOSE frame is sent.
+ * the connection.
  *
  * @param ws_sock Websocket id returned by websocket_connect().
  *
@@ -208,9 +207,7 @@ int websocket_register(int http_sock, uint8_t *recv_buf, size_t recv_buf_len);
 /**
  * @brief Unregister a websocket. This is called when we no longer need
  *        the underlying "real" socket. This will close first the websocket
- *        and then the original socket. If the application already sent a
- *        CLOSE frame with websocket_send_msg(), no second CLOSE frame is
- *        sent.
+ *        and then the original socket.
  *
  * @param ws_sock Websocket connection socket.
  *

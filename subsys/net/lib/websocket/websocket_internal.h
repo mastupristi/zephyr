@@ -134,11 +134,6 @@ __net_socket struct websocket_context {
 	 * peer. The frame stream is torn, so nothing more is sent on it.
 	 */
 	uint8_t tx_broken : 1;
-
-	/** A complete CLOSE frame was sent. The disconnect does not send
-	 * another one.
-	 */
-	uint8_t close_sent : 1;
 };
 
 #if defined(CONFIG_NET_TEST)
