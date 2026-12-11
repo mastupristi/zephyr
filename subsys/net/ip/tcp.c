@@ -3129,38 +3129,6 @@ static int tcp_send_queued_data(struct tcp *conn)
 	return ret;
 }
 
-/* The peer opened its zero window again. If the zero window lasted longer than
- * the retransmission timeout, the retransmission timer has stopped:
- * tcp_resend_data() found nothing that it could send. An ACK of new data sends
- * the queued data, but a window update alone does not, so send it here. This
- * also starts the retransmission timer again.
- */
-static void tcp_send_after_zero_window(struct tcp *conn)
-{
-	if ((conn->state != TCP_ESTABLISHED) && (conn->state != TCP_CLOSE_WAIT)) {
-		return;
-	}
-
-	if ((conn->send_data_total == 0) || k_work_delayable_is_pending(&conn->send_data_timer)) {
-		return;
-	}
-
-#ifdef CONFIG_NET_TCP_FAST_RETRANSMIT
-	/* An ACK that changes the window is not a duplicate ACK (RFC 5681,
-	 * section 2), and the answers to the zero window probes were not
-	 * either: no data was in flight. Without this, a peer that does not
-	 * use SACK could get the first segment twice at once (fast
-	 * retransmit), when two probe answers were counted.
-	 */
-	conn->dup_ack_cnt = 0;
-#endif
-
-	/* On a send error the retransmission timer that this call starts
-	 * tries again.
-	 */
-	(void)tcp_send_queued_data(conn);
-}
-
 static void tcp_cleanup_recv_queue(struct k_work *work)
 {
 	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
@@ -4338,7 +4306,6 @@ static enum net_verdict tcp_in(struct tcp *conn, struct net_pkt *pkt,
 	int ret;
 	int close_status = 0;
 	enum net_verdict verdict = NET_DROP;
-	uint32_t prev_send_win;
 
 	if (conn == NULL || pkt == NULL || th == NULL) {
 		NET_ERR("Invalid parameters");
@@ -4483,7 +4450,6 @@ static enum net_verdict tcp_in(struct tcp *conn, struct net_pkt *pkt,
 
 	/* Both the seqnum and the acknum are valid, then do processing. */
 	/* The window of a SYN or SYN-ACK is never scaled */
-	prev_send_win = conn->send_win;
 	conn->send_win = net_ntohs(th_win(th));
 	if ((th_flags(th) & SYN) == 0) {
 		conn->send_win <<= conn->send_win_shift;
@@ -4503,10 +4469,6 @@ static enum net_verdict tcp_in(struct tcp *conn, struct net_pkt *pkt,
 		}
 	} else {
 		(void)k_work_cancel_delayable(&conn->persist_timer);
-
-		if (prev_send_win == 0) {
-			tcp_send_after_zero_window(conn);
-		}
 	}
 
 	if (tcp_window_full(conn)) {
