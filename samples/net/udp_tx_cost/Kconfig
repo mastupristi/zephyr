@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config UDP_TX_COST_CODE_RELOCATE
+	bool "Relocate the TX path code into RAM"
+	select CODE_DATA_RELOCATION
+	help
+	  Relocate the IP stack, net_buf, the Ethernet L2 and driver and the
+	  kernel into a code RAM, so that the measured cost does not depend
+	  on XIP flash cache misses.
+
+config UDP_TX_COST_CODE_RAM_NAME
+	string "Code RAM for the relocated code"
+	depends on UDP_TX_COST_CODE_RELOCATE
+	default "RAM"
+
+source "Kconfig.zephyr"
