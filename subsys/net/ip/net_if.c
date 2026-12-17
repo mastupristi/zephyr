@@ -4795,8 +4795,9 @@ static bool ipv4_is_broadcast_address(struct net_if *iface,
 	bool ret = false;
 	struct net_in_addr bcast;
 
-	net_if_lock(iface);
-
+	/* BENCH ONLY: no net_if_lock(). Not correct in general: a reader can see
+	 * a partly written address entry. Upper bound of the lock cost only.
+	 */
 	ipv4 = iface->config.ip.ipv4;
 	if (!ipv4) {
 		ret = false;
@@ -4824,7 +4825,6 @@ static bool ipv4_is_broadcast_address(struct net_if *iface,
 	}
 
 out:
-	net_if_unlock(iface);
 	return ret;
 }
 
@@ -5197,11 +5197,12 @@ struct net_if_addr *net_if_ipv4_addr_lookup_raw(const uint8_t *addr,
 	STRUCT_SECTION_FOREACH(net_if, iface) {
 		struct net_if_ipv4 *ipv4;
 
-		net_if_lock(iface);
-
+		/* BENCH ONLY: no net_if_lock(). Not correct in general: a reader
+		 * can see a partly written address entry. Upper bound of the lock
+		 * cost only.
+		 */
 		ipv4 = iface->config.ip.ipv4;
 		if (!ipv4) {
-			net_if_unlock(iface);
 			continue;
 		}
 
@@ -5226,13 +5227,10 @@ struct net_if_addr *net_if_ipv4_addr_lookup_raw(const uint8_t *addr,
 				 * address.
 				 */
 				if (net_if_is_up(iface)) {
-					net_if_unlock(iface);
 					goto out;
 				}
 			}
 		}
-
-		net_if_unlock(iface);
 	}
 
 out:
