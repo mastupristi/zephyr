@@ -215,6 +215,12 @@ static void eth_nxp_enet_rx_free(ENET_Type *base, void *buffer, void *user_data,
 }
 #endif /* CONFIG_ETH_NXP_ENET_RX_RECV_ZERO_COPY */
 
+/* BENCH ONLY: RX counters for samples/net/udp_rx_cost */
+volatile uint32_t bench_enet_rx_irq;
+volatile uint32_t bench_enet_rx_runs;
+volatile uint32_t bench_enet_rx_frames;
+volatile uint32_t bench_enet_rx_nomem;
+
 static K_KERNEL_STACK_DEFINE(enet_rx_stack, CONFIG_ETH_NXP_ENET_RX_THREAD_STACK_SIZE);
 static struct k_work_q rx_work_queue;
 
@@ -632,6 +638,7 @@ static int eth_nxp_enet_rx(const struct device *dev)
 		goto drop;
 	}
 
+	bench_enet_rx_frames++;
 	return 1;
 drop:
 	/* Buffers on the packet go back with it; the rest are ours. */
@@ -709,6 +716,7 @@ static int eth_nxp_enet_rx(const struct device *dev)
 		goto error;
 	}
 
+	bench_enet_rx_frames++;
 	return 1;
 flush:
 	/* Flush the current read buffer.  This operation can
@@ -751,6 +759,7 @@ static void eth_nxp_enet_rx_thread(struct k_work *work)
 	if (k_sem_take(&data->rx_thread_sem, K_FOREVER)) {
 		return;
 	}
+	bench_enet_rx_runs++;
 
 	/*
 	 * Keep reading after a dropped frame (-EIO) too. It has been consumed,
@@ -773,6 +782,7 @@ static void eth_nxp_enet_rx_thread(struct k_work *work)
 	 * frames left in the ring. Meanwhile the MAC drops what does not fit in
 	 * the ring, at no CPU cost.
 	 */
+	bench_enet_rx_nomem++;
 	k_work_schedule_for_queue(&rx_work_queue, &data->rx_resume_work, K_TICKS(1));
 }
 
@@ -902,6 +912,7 @@ static void eth_nxp_enet_isr(const struct device *dev)
 	uint32_t eir = ENET_GetInterruptStatus(data->base) & data->base->EIMR;
 
 	if (eir & (kENET_RxFrameInterrupt | kENET_RxBufferInterrupt)) {
+		bench_enet_rx_irq++;
 		ENET_ReceiveIRQHandler(ENET_IRQ_HANDLER_ARGS(data->base, &data->enet_handle));
 		ENET_DisableInterrupts(data->base,
 				      kENET_RxFrameInterrupt | kENET_RxBufferInterrupt);
