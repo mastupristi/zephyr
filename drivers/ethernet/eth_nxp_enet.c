@@ -119,7 +119,6 @@ struct nxp_enet_mac_data {
 	struct k_work rx_work;
 	struct k_work_delayable rx_resume_work;
 	const struct device *dev;
-	struct k_sem rx_thread_sem;
 #ifndef CONFIG_ETH_NXP_ENET_RX_RECV_ZERO_COPY
 	struct k_mutex rx_frame_buf_mutex;
 #endif
@@ -742,7 +741,6 @@ static void eth_nxp_enet_rx_resume(struct k_work *work)
 		CONTAINER_OF(dwork, struct nxp_enet_mac_data, rx_resume_work);
 
 	/* Stands in for the RX interrupt, which is still masked */
-	k_sem_give(&data->rx_thread_sem);
 	k_work_submit_to_queue(&rx_work_queue, &data->rx_work);
 }
 
@@ -756,9 +754,11 @@ static void eth_nxp_enet_rx_thread(struct k_work *work)
 
 	int ret;
 
-	if (k_sem_take(&data->rx_thread_sem, K_FOREVER)) {
-		return;
-	}
+	/*
+	 * BENCH ONLY: no semaphore take here. The work item is the only hand-off
+	 * object. The two submit sites (RX ISR, rx_resume) run only while the RX
+	 * interrupt is masked, and a submit while this handler runs queues it again.
+	 */
 	bench_enet_rx_runs++;
 
 	/*
@@ -877,7 +877,7 @@ static void eth_callback(ENET_Type *base, enet_handle_t *handle,
 
 	switch (event) {
 	case kENET_RxEvent:
-		k_sem_give(&data->rx_thread_sem);
+		/* BENCH ONLY: the ISR submits the RX work item after this callback */
 		break;
 	case kENET_TxEvent:
 		ts_register_tx_event(dev, frameinfo);
@@ -1030,7 +1030,6 @@ static int eth_nxp_enet_init(const struct device *dev)
 #ifndef CONFIG_ETH_NXP_ENET_RX_RECV_ZERO_COPY
 	k_mutex_init(&data->rx_frame_buf_mutex);
 #endif
-	k_sem_init(&data->rx_thread_sem, 0, CONFIG_ETH_NXP_ENET_RX_BUFFERS);
 	k_sem_init(&data->tx_buf_sem,
 		   CONFIG_ETH_NXP_ENET_TX_BUFFERS, CONFIG_ETH_NXP_ENET_TX_BUFFERS);
 #if defined(CONFIG_PTP_CLOCK_NXP_ENET)
