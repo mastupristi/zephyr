@@ -477,6 +477,12 @@ static int eth_nxp_enet_tx(const struct device *dev, struct net_pkt *pkt)
 	 * frame is reclaimed would wait forever with interrupts locked
 	 */
 	frame_is_timestamped = frame_is_timestamped && data->ptp.ptp_running;
+#else
+	/*
+	 * Without the PTP clock driver there is no TX reclaim: nothing would
+	 * read the timestamp or release the reference taken below.
+	 */
+	frame_is_timestamped = false;
 #endif
 
 	/*
