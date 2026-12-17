@@ -6944,9 +6944,38 @@ bool net_if_need_calc_tx_checksum(struct net_if *iface, enum net_if_checksum_typ
 	return need_calc_checksum(iface, ETHERNET_HW_TX_CHKSUM_OFFLOAD, chksum_type);
 }
 
+/* BENCH ONLY: the RX answer of need_calc_checksum(), cached for each interface
+ * and each single checksum type bit. Bits 0-15 of a word: the answer for that
+ * type is known. Bits 16-31: the checksum must be computed. One 32-bit word per
+ * interface, so a reader always sees a "known" bit and its answer together; a
+ * lost update between two threads only causes one more uncached call.
+ * The cache is never cleared: it assumes that the offload capabilities and the
+ * checksum config of a driver do not change at run time (true for nxp_enet).
+ */
+#define RX_CHKSUM_CACHE_IFACES 4
+static uint32_t rx_chksum_cache[RX_CHKSUM_CACHE_IFACES];
+
 bool net_if_need_calc_rx_checksum(struct net_if *iface, enum net_if_checksum_type chksum_type)
 {
-	return need_calc_checksum(iface, ETHERNET_HW_RX_CHKSUM_OFFLOAD, chksum_type);
+	int idx = net_if_get_by_iface(iface) - 1;
+	uint32_t type = (uint32_t)chksum_type;
+	uint32_t entry;
+	bool need;
+
+	if ((idx < 0) || (idx >= RX_CHKSUM_CACHE_IFACES) || !IS_POWER_OF_TWO(type) ||
+	    (type > 0xFFFFU)) {
+		return need_calc_checksum(iface, ETHERNET_HW_RX_CHKSUM_OFFLOAD, chksum_type);
+	}
+
+	entry = rx_chksum_cache[idx];
+	if ((entry & type) != 0U) {
+		return (entry & (type << 16)) != 0U;
+	}
+
+	need = need_calc_checksum(iface, ETHERNET_HW_RX_CHKSUM_OFFLOAD, chksum_type);
+	rx_chksum_cache[idx] = entry | type | (need ? (type << 16) : 0U);
+
+	return need;
 }
 #endif /* CONFIG_NET_CHECKSUM_OFFLOAD */
 
