@@ -1,0 +1,6 @@
+/* Data and stacks in OCRAM1, not in the EVK SDRAM (SDRAM changes the timing) */
+/ {
+	chosen {
+		zephyr,sram = &ocram1;
+	};
+};
