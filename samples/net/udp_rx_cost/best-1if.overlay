@@ -1,0 +1,22 @@
+/* BENCH ONLY: one Ethernet interface (ENET_1G). Each interface lookup locks every interface,
+ * so the second interface (100M ENET) adds mutex pairs to each frame.
+ */
+&enet {
+	status = "disabled";
+};
+
+&enet_mac {
+	status = "disabled";
+};
+
+&enet_mdio {
+	status = "disabled";
+};
+
+&enet_ptp_clock {
+	status = "disabled";
+};
+
+&phy {
+	status = "disabled";
+};
