@@ -3631,6 +3631,11 @@ static void tcp_resend_data(struct k_work *work)
 		break;
 	case TCP_ESTABLISHED:
 	case TCP_CLOSE_WAIT:
+		/* Set the resend mode before the window check: limited
+		 * transmit, which allows more than cwnd, does not apply to
+		 * the retransmission after an RTO.
+		 */
+		conn->data_mode = TCP_DATA_MODE_RESEND;
 		if (IS_ENABLED(CONFIG_NET_TCP_CONGESTION_AVOIDANCE) &&
 		    (conn->send_data_retries == 0)) {
 			tcp_ca_timeout(conn);
@@ -3640,7 +3645,6 @@ static void tcp_resend_data(struct k_work *work)
 		}
 
 		tcp_sack_rto(conn);
-		conn->data_mode = TCP_DATA_MODE_RESEND;
 		conn->unacked_len = 0;
 
 		ret = tcp_send_data(conn);
@@ -5235,8 +5239,8 @@ static enum net_verdict tcp_in(struct tcp *conn, struct net_pkt *pkt,
 			 * count to the threshold: the other ACKs do not change
 			 * the count. In fast recovery, a partial ACK resets the
 			 * count and resends the first unacknowledged segment
-			 * already, and duplicate ACKs only add to cwnd
-			 * (RFC 6582 section 3.2, step 3).
+			 * already, and duplicate ACKs do not start the fast
+			 * retransmit again (RFC 6582 section 3.2, step 3).
 			 */
 			if (dup_ack && (conn->data_mode == TCP_DATA_MODE_SEND) &&
 			    (conn->dup_ack_cnt == DUPLICATE_ACK_RETRANSMIT_TRHESHOLD) &&
