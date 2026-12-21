@@ -4052,8 +4052,9 @@ ZTEST(net_tcp, test_client_new_reno_partial_ack_resend)
  *   the peer acknowledges the first segment (a partial ACK), the stack sends
  *   the second one again,
  *   the peer sends three duplicate ACKs for the second segment,
- *   expect no second copy of it: in fast recovery, duplicate ACKs only add
- *   1 MSS each to cwnd (RFC 5681 section 3.2, step 4, RFC 6582 section 3.2).
+ *   expect no second copy of it: in fast recovery, duplicate ACKs do not
+ *   start the fast retransmit again, and each of them adds 1 MSS to cwnd
+ *   (RFC 5681 section 3.2, step 4, RFC 6582 section 3.2).
  */
 ZTEST(net_tcp, test_client_new_reno_partial_ack_resend_once)
 {
@@ -4241,8 +4242,14 @@ ZTEST(net_tcp, test_client_new_reno_no_limited_transmit_of_sent_data)
 
 	/* Wait for the RTO, but not for the second one after the backoff */
 	k_msleep((net_tcp_get_rto(conn) * 5U) / 4U);
-	zassert_equal(rtt_segments, 5U, "%u segments after the RTO", rtt_segments);
-	zassert_equal(rtt_last_seq, base, "Resent %u after the RTO", rtt_last_seq - base);
+	zexpect_equal(rtt_segments, 5U, "%u segments after the RTO", rtt_segments);
+	zexpect_equal(rtt_last_seq, base, "Resent %u after the RTO", rtt_last_seq - base);
+	if ((rtt_segments != 5U) || (rtt_last_seq != base)) {
+		/* The next steps need the retransmission after the RTO; the
+		 * test must still close the connection.
+		 */
+		goto close;
+	}
 
 	rtt_segments = 0U;
 	rtt_inject_ack(base + mss);
@@ -4256,6 +4263,56 @@ ZTEST(net_tcp, test_client_new_reno_no_limited_transmit_of_sent_data)
 	rtt_inject_ack(base + mss);
 	zexpect_equal(dup_ack_count(conn), 1U, "%u duplicate ACKs counted", dup_ack_count(conn));
 	zexpect_equal(rtt_segments, 0U, "%u segments after the duplicate ACK", rtt_segments);
+
+close:
+	rtt_hold = false;
+	rtt_close(ctx);
+#endif
+}
+
+/* Test case scenario IPv4, the peer does not offer SACK
+ *   connect, set cwnd to 4 MSS in slow start, write 30 bytes, then one
+ *   full-sized segment, the peer answers the first segment with a
+ *   duplicate ACK,
+ *   expect the first segment again after the RTO, with a cwnd of 1 MSS,
+ *   expect the send window to be closed and a write to fail: the data in
+ *   the queue is above cwnd, and limited transmit (1 MSS more for the
+ *   duplicate ACK) does not apply to the retransmission after an RTO.
+ */
+ZTEST(net_tcp, test_client_new_reno_rto_send_window)
+{
+	Z_TEST_SKIP_IFNDEF(CONFIG_NET_TCP_FAST_RETRANSMIT);
+	Z_TEST_SKIP_IFNDEF(CONFIG_NET_TCP_CONGESTION_AVOIDANCE);
+
+#if defined(CONFIG_NET_TCP_FAST_RETRANSMIT) && defined(CONFIG_NET_TCP_CONGESTION_AVOIDANCE)
+	static const uint8_t data[TESTER_SACK_MSS];
+	const uint32_t mss = TESTER_SACK_MSS;
+	struct net_context *ctx;
+	struct tcp *conn;
+	uint32_t base;
+	int ret;
+
+	ctx = new_reno_connect(4U, 16U);
+	conn = ctx->tcp;
+	base = conn->seq;
+	ret = net_context_send(ctx, data, 30U, NULL, K_NO_WAIT, NULL);
+	zexpect_equal(ret, 30, "Failed to send 30 bytes (%d)", ret);
+	ret = net_context_send(ctx, data, mss, NULL, K_NO_WAIT, NULL);
+	zexpect_equal(ret, (int)mss, "Failed to send %u bytes (%d)", mss, ret);
+	zexpect_equal(rtt_segments, 2U, "%u segments sent", rtt_segments);
+
+	rtt_inject_ack(base);
+	zexpect_equal(dup_ack_count(conn), 1U, "%u duplicate ACKs counted", dup_ack_count(conn));
+
+	/* Wait for the RTO, but not for the second one after the backoff */
+	k_msleep((net_tcp_get_rto(conn) * 5U) / 4U);
+	zexpect_equal(rtt_segments, 3U, "%u segments after the RTO", rtt_segments);
+	zexpect_equal(rtt_last_seq, base, "Resent %u after the RTO", rtt_last_seq - base);
+	zexpect_equal(conn->ca.cwnd, mss, "cwnd %u after the RTO", conn->ca.cwnd);
+
+	zexpect_equal(k_sem_count_get(&conn->tx_sem), 0U, "Send window open after the RTO");
+	ret = net_context_send(ctx, data, mss, NULL, K_NO_WAIT, NULL);
+	zexpect_equal(ret, -EAGAIN, "Write after the RTO (%d)", ret);
 
 	rtt_hold = false;
 	rtt_close(ctx);
@@ -4300,9 +4357,15 @@ ZTEST(net_tcp, test_client_new_reno_fast_recovery_new_data)
 	}
 
 	/* Two segments of limited transmit and the fast retransmit */
-	zassert_equal(rtt_segments, 13U, "%u segments after three duplicate ACKs", rtt_segments);
-	zassert_equal(rtt_last_seq, base, "Fast retransmit of %u", rtt_last_seq - base);
-	zassert_equal(conn->ca.cwnd, 8U * mss, "cwnd %u after the fast retransmit", conn->ca.cwnd);
+	zexpect_equal(rtt_segments, 13U, "%u segments after three duplicate ACKs", rtt_segments);
+	zexpect_equal(rtt_last_seq, base, "Fast retransmit of %u", rtt_last_seq - base);
+	zexpect_equal(conn->ca.cwnd, 8U * mss, "cwnd %u after the fast retransmit", conn->ca.cwnd);
+	if ((rtt_segments != 13U) || (conn->ca.cwnd != (8U * mss))) {
+		/* The next steps need this state; the test must still close
+		 * the connection.
+		 */
+		goto close;
+	}
 
 	rtt_segments = 0U;
 	for (int i = 0; i < 4; i++) {
@@ -4321,6 +4384,7 @@ ZTEST(net_tcp, test_client_new_reno_fast_recovery_new_data)
 			      rtt_tx_seq[0] - base, 12U * mss);
 	}
 
+close:
 	rtt_hold = false;
 	rtt_close(ctx);
 #endif
@@ -4356,7 +4420,13 @@ ZTEST(net_tcp, test_client_new_reno_fast_recovery_new_data_at_start)
 
 	rtt_inject_ack(base);
 	rtt_inject_ack(base);
-	zassert_equal(rtt_segments, 4U, "%u segments after two duplicate ACKs", rtt_segments);
+	zexpect_equal(rtt_segments, 4U, "%u segments after two duplicate ACKs", rtt_segments);
+	if (rtt_segments != 4U) {
+		/* The next step needs this state; the test must still close
+		 * the connection.
+		 */
+		goto close;
+	}
 
 	rtt_segments = 0U;
 	rtt_inject_ack(base);
@@ -4370,6 +4440,7 @@ ZTEST(net_tcp, test_client_new_reno_fast_recovery_new_data_at_start)
 			      rtt_tx_seq[1] - base, 4U * mss);
 	}
 
+close:
 	rtt_hold = false;
 	rtt_close(ctx);
 #endif
@@ -4412,10 +4483,19 @@ ZTEST(net_tcp, test_client_new_reno_fast_recovery_no_sent_data)
 
 	/* Wait for the RTO, but not for the second one after the backoff */
 	k_msleep((net_tcp_get_rto(conn) * 5U) / 4U);
-	zassert_equal(rtt_segments, 5U, "%u segments after the RTO", rtt_segments);
+	zexpect_equal(rtt_segments, 5U, "%u segments after the RTO", rtt_segments);
+	if (rtt_segments != 5U) {
+		/* The next steps need the retransmission after the RTO; the
+		 * test must still close the connection.
+		 */
+		goto close;
+	}
 
 	rtt_inject_ack(base + mss);
-	zassert_equal(rtt_segments, 7U, "%u segments after the ACK of the first one", rtt_segments);
+	zexpect_equal(rtt_segments, 7U, "%u segments after the ACK of the first one", rtt_segments);
+	if (rtt_segments != 7U) {
+		goto close;
+	}
 
 	rtt_segments = 0U;
 	for (int i = 0; i < 3; i++) {
@@ -4429,6 +4509,7 @@ ZTEST(net_tcp, test_client_new_reno_fast_recovery_no_sent_data)
 			      rtt_tx_seq[0] - base);
 	}
 
+close:
 	rtt_hold = false;
 	rtt_close(ctx);
 #endif
