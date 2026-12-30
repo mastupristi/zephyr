@@ -551,6 +551,13 @@ static int usbh_hid_boot_removed(struct usbh_class_data *c_data)
 
 	k_mutex_lock(&priv->mutex, K_FOREVER);
 
+	/* No further report will come: release the keys held at disconnection */
+	if (priv->type == HID_BOOT_IFACE_CODE_KEYBOARD) {
+		struct hid_kbd_report released = {0};
+
+		handle_kbd_report(priv, &released);
+	}
+
 	if (priv->int_xfer) {
 		usbh_xfer_dequeue(priv->udev, priv->int_xfer);
 		priv->int_xfer = NULL;
