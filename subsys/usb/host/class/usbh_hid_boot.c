@@ -337,6 +337,14 @@ static void handle_hid_boot_report(struct hid_boot_data *priv, uint8_t *report, 
 	}
 }
 
+/* Report the release of everything that was held in the last report. */
+static void release_held_inputs(struct hid_boot_data *priv)
+{
+	uint8_t report[USBH_HID_BOOT_REPORT_LEN_BYTES] = {0};
+
+	handle_hid_boot_report(priv, report, sizeof(report));
+}
+
 /* Passing a NULL ptr or a xfer with no buffer is valid */
 static void free_xfer(struct uhc_transfer *const xfer)
 {
@@ -562,6 +570,9 @@ static int usbh_hid_boot_removed(struct usbh_class_data *c_data)
 	LOG_INF("HID Boot device disconnected");
 
 	k_mutex_lock(&priv->mutex, K_FOREVER);
+
+	/* The device can no longer report that its keys or buttons were released. */
+	release_held_inputs(priv);
 
 	if (priv->int_xfer) {
 		usbh_xfer_dequeue(priv->udev, priv->int_xfer);
