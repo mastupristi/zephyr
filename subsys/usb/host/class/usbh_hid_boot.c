@@ -87,12 +87,24 @@ struct hid_boot_data {
 
 static int hid_boot_report_key(struct hid_boot_data *const priv, uint16_t code, int32_t value)
 {
-	return input_report_key(priv->dev, code, value, true, K_FOREVER);
+	int ret = input_report_key(priv->dev, code, value);
+
+	if (ret != 0) {
+		return ret;
+	}
+
+	return input_sync(priv->dev);
 }
 
 static int hid_boot_report_rel(struct hid_boot_data *const priv, uint16_t code, int32_t value)
 {
-	return input_report_rel(priv->dev, code, value, true, K_FOREVER);
+	int ret = input_report_rel(priv->dev, code, value);
+
+	if (ret != 0) {
+		return ret;
+	}
+
+	return input_sync(priv->dev);
 }
 
 static int usbh_hid_boot_init(struct usbh_class_data *const c_data)
